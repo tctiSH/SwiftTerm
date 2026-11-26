@@ -2267,19 +2267,19 @@ open class TerminalView: UIScrollView, UITextInputTraits, UIKeyInput, UIScrollVi
         contentSize = CGSize (width: CGFloat (displayBuffer.cols) * cellDimension.width,
                               height: CGFloat (displayBuffer.lines.count) * cellDimension.height)
         updatingContentOffsetFromTerminal = false
-        // Let the gesture own contentOffset while the finger is physically down
-        // (isTracking), and while frozen history coasts under momentum —
+        // Let the gesture own contentOffset while the user is moving the view
+        // (userIsMovingView), and while frozen history coasts under momentum —
         // re-asserting it there fights the drag and blocks the user from reaching
         // the bottom. But when following the bottom (userScrolling == false) we
         // must keep pinning to the bottom even during deceleration: otherwise
         // streaming output grows the content faster than the coasting offset, the
         // tail pulls away, and the view falls behind the live output.
         //
-        // NOTE: isTracking (finger down), not isDragging — on device isDragging
+        // NOTE: userIsMovingView, not isDragging — on device isDragging
         // stays true through the whole momentum coast, so it cannot distinguish
         // an active drag from post-lift deceleration. contentSize is still
         // updated above so the newly appended rows remain reachable.
-        if isTracking || (userScrolling && isDecelerating) {
+        if userIsMovingView || (userScrolling && isDecelerating) {
             return
         }
         let rowOffset = CGFloat (displayBuffer.yDisp) * cellDimension.height
@@ -2295,6 +2295,25 @@ open class TerminalView: UIScrollView, UITextInputTraits, UIKeyInput, UIScrollVi
     var userScrolling = false
     private var updatingContentOffsetFromTerminal = false
     private var manualScrollOffsetWithinRow: CGFloat = 0
+
+    /// Whether the user is moving the view: a finger is on it, or a trackpad
+    /// or a mouse wheel is scrolling it. UIKit's `isTracking` is true only for
+    /// a touch, so a trackpad or mouse wheel scroll would otherwise be taken
+    /// for an offset change from layout, and the next output would pull the
+    /// view back to the bottom.
+    ///
+    /// While the view follows the bottom, a trackpad or mouse wheel scroll
+    /// counts only once it moves away from the bottom. One toward it, as to
+    /// make sure the view is there, leaves the view pinned: otherwise output
+    /// would grow the content under a view that no longer moves.
+    private var userIsMovingView: Bool {
+        if isTracking {
+            return true
+        }
+        let state = panGestureRecognizer.state
+        guard state == .began || state == .changed else { return false }
+        return userScrolling || panGestureRecognizer.velocity(in: self).y > 0
+    }
 
     private var contentOffsetTolerance: CGFloat {
         1 / max(backingScaleFactor(), 1)
@@ -2388,7 +2407,7 @@ open class TerminalView: UIScrollView, UITextInputTraits, UIKeyInput, UIScrollVi
         // row while that drag decelerates. After the view reaches the bottom,
         // deceleration must not disable auto-follow again.
         // Ignore offset changes from layout while the view follows output.
-        guard isTracking || (userScrolling && isDecelerating) else {
+        guard userIsMovingView || (userScrolling && isDecelerating) else {
             return
         }
 

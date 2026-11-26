@@ -216,6 +216,8 @@ final class TerminalSnapshot {
         }
     }
 
+    /// The displayed rows, from `firstRow`. On iOS there can be up to two more
+    /// than `rowCount`, from below the displayed ones; see `refresh`.
     private(set) var rows: [Row] = []
     private var rowPool: [Row] = []
     /// Bidi paragraphs gathered during `refresh` whose typesetting has not run
@@ -555,7 +557,17 @@ final class TerminalSnapshot {
         ansiColors = terminal.ansiColors
         var anyContentChanged = false
 
-        let visibleCount = max(0, min(buffer.rows, buffer.lines.count - firstRow))
+        // The iOS view scrolls by points, so it can rest part of the way
+        // through a row, and its height is rarely a whole number of rows.
+        // `drawTerminalContents` then paints parts of up to two rows below the
+        // displayed ones, when the buffer has them, so those are copied too.
+#if os(iOS) || os(visionOS)
+        let rowsPastScreen = 2
+#else
+        let rowsPastScreen = 0
+#endif
+        let visibleCount = max(0, min(buffer.rows + rowsPastScreen,
+                                      buffer.lines.count - firstRow))
         while rows.count > visibleCount {
             rowPool.append(rows.removeLast())
         }
