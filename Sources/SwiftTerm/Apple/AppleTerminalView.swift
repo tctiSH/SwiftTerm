@@ -654,6 +654,9 @@ struct MainFrameEffects: Sendable {
     var rangeChanged: FrameChangedRange?
     var notifyAccessibility: Bool
     var scrollPosition: Double
+    /// The rows that the frame draws when its snapshot was refreshed as the
+    /// terminal can have moved on since.
+    var drawnRows: DrawnRows? = nil
     var blinkRows: [Int] = []
     var resizedTo: FrameTerminalSize? = nil
     /// Not nil when the "highlight all matches" search was too slow: ask
@@ -665,6 +668,18 @@ struct MainFrameEffects: Sendable {
     /// rather than of every frame.
     var selection: SnapshotSelectionState = .empty
 #endif
+}
+
+/// Which part of the buffer a frame draws, as it was when the frame's
+/// snapshot was taken.
+struct DrawnRows: Sendable, Equatable {
+    /// The buffer row at the top of the screen, `yDisp`.
+    var topRow: Int
+    /// How many lines the buffer holds, scrollback included.
+    var lineCount: Int
+    /// How many lines have been trimmed from the scrollback in all. Clearing
+    /// the scrollback starts it again from 0.
+    var linesTrimmed: Int
 }
 
 /// Platform colors materialized inside the render owner.
@@ -2758,10 +2773,18 @@ extension TerminalView {
         case nil:
             break
         }
+#if os(macOS)
         if let position {
             updateScroller()
             terminalDelegate?.scrolled(source: self, position: position)
         }
+#else
+        if position != nil {
+            // The screen shows the frame from before the synchronized output
+            // until the next frame draws.
+            placeScrollerWithNextFrame()
+        }
+#endif
     }
 
     public nonisolated func setBackgroundColor(source: Terminal, color: Color) {
@@ -4315,6 +4338,32 @@ extension TerminalView {
         renderOwner.prepareFrame(viewState: viewState)
     }
 
+    /// Updates the scroller as part of applying a frame.
+    func updateScroller (for effects: MainFrameEffects)
+    {
+#if os(macOS)
+        updateScroller()
+#else
+        updateScroller(drawnRows: effects.drawnRows)
+#endif
+    }
+
+    /// Whether the view must be placed again for this frame: its offset was
+    /// set for different rows (`placedRows`) from the ones this frame draws
+    /// (`drawnRows`). Output that scrolls sets a flag, and the next frame
+    /// applied places the view and clears it. On iOS, that frame can have been
+    /// prepared before the output arrived, so it places the view for the rows
+    /// from before. The frame that draws the output then finds the flag clear,
+    /// and without this check would leave the view where it was.
+    func scrollerLags (_ effects: MainFrameEffects) -> Bool
+    {
+#if os(macOS)
+        return false
+#else
+        return effects.drawnRows.map { $0 != placedRows } ?? false
+#endif
+    }
+
     /// The AppKit/UIKit half of a frame: what `prepareFrame` deliberately left
     /// undone because it touches the view. Main thread only.
     func applyFrameSideEffects (_ effects: MainFrameEffects)
@@ -4325,7 +4374,7 @@ extension TerminalView {
             accessibility.invalidate()
             terminalDelegate?.sizeChanged(source: self, newCols: resized.cols,
                                           newRows: resized.rows)
-            updateScroller()
+            updateScroller(for: effects)
         }
 #if os(macOS)
         if let scroller = effects.scroller {
@@ -4363,8 +4412,8 @@ extension TerminalView {
         }
 #endif
 
-        if consumeScrolledDirty() {
-            updateScroller()
+        if consumeScrolledDirty() || scrollerLags(effects) {
+            updateScroller(for: effects)
             terminalDelegate?.scrolled(source: self, position: effects.scrollPosition)
         }
         updateDebugDisplay()

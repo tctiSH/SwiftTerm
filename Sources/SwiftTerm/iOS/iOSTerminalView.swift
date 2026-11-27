@@ -833,15 +833,25 @@ open class TerminalView: UIScrollView, UITextInputTraits, UIKeyInput, UIScrollVi
     /// Invoked when the user has long-pressed and then clicked "Select"
     @objc public override func select (_ sender: Any?)  {
         if let loc = lastLongSelect {
+            var selected: Position?
             userSelectionGesture {
                 withTerminal { terminal in
-                    selection.selectWordOrExpression(at: Position (col: loc.col, row: loc.row), in: terminal.displayBuffer)
+                    let buffer = terminal.displayBuffer
+                    // `loc.row` is a line number (see `placedRows`), so this is
+                    // negative once that line has been trimmed away.
+                    let row = loc.row - buffer.totalLinesTrimmed
+                    guard row >= 0 else { return }
+                    let pos = Position (col: loc.col, row: row)
+                    selection.selectWordOrExpression(at: pos, in: buffer)
                     selection.selectionMode = .character
+                    selected = pos
                 }
             }
-            enableSelectionPanGesture()
-            DispatchQueue.main.async {
-                self.showContextMenu(forRegion:  self.makeContextMenuRegionForSelection(), pos: loc)
+            if let selected {
+                enableSelectionPanGesture()
+                DispatchQueue.main.async {
+                    self.showContextMenu(forRegion:  self.makeContextMenuRegionForSelection(), pos: selected)
+                }
             }
             
         }
@@ -886,8 +896,13 @@ open class TerminalView: UIScrollView, UITextInputTraits, UIKeyInput, UIScrollVi
     ///  to auto-select a word
     func showContextMenu (forRegion: CGRect, pos: Position) {
         let items: [UIMenuItem] = []
-        
-        lastLongSelect = pos
+        // A gesture without a location reports one that isn't a number.
+        guard forRegion.minY.isFinite else { return }
+
+        // Kept as a line number (see `placedRows`), so that Select still finds
+        // this text after more lines are trimmed.
+        let shownRow = max (0, Int (floor (forRegion.minY / max (cellDimension.height, 1))))
+        lastLongSelect = Position (col: pos.col, row: shownRow + placedRows.linesTrimmed)
         lastLongSelectRegion = forRegion
 
         //GAR: Declutter context menu
@@ -902,7 +917,9 @@ open class TerminalView: UIScrollView, UITextInputTraits, UIKeyInput, UIScrollVi
         menuController.showMenu(from: self, rect: forRegion)
     }
     
-    // This is a position relative to the buffer
+    /// The cell the menu was last brought up for, where Select selects a word.
+    /// Its row is a line number (see `placedRows`), which stays on the same
+    /// text as lines are trimmed from the scrollback.
     var lastLongSelect: Position?
     var lastLongSelectRegion = CGRect.zero
     
@@ -915,9 +932,10 @@ open class TerminalView: UIScrollView, UITextInputTraits, UIKeyInput, UIScrollVi
     func makeContextMenuRegionForSelection () -> CGRect {
         withTerminal { _ in
             let width = selection.isMultiLine ? frame.width : CGFloat(selection.end.col-selection.start.col)*cellDimension.width
+            let shownRow = selection.start.row + linesTrimmedSinceOffsetLocked()
 
             return CGRect (x: CGFloat (selection.start.col)*cellDimension.width,
-                           y: CGFloat (selection.start.row)*cellDimension.height,
+                           y: CGFloat (shownRow)*cellDimension.height,
                            width: width,
                            height: CGFloat (selection.end.row-selection.start.row+1)*cellDimension.height)
         }
@@ -1001,7 +1019,7 @@ open class TerminalView: UIScrollView, UITextInputTraits, UIKeyInput, UIScrollVi
         }
 
         let col = Int (point.x / cellDimension.width)
-        let row = Int (point.y / cellDimension.height)
+        let row = Int (point.y / cellDimension.height) - linesTrimmedSinceOffsetLocked()
         if row < 0 {
             return (Position(col: 0, row: 0), toInt (point))
         }
@@ -2246,26 +2264,36 @@ open class TerminalView: UIScrollView, UITextInputTraits, UIKeyInput, UIScrollVi
         return stripe
     }
 
-    func updateScroller ()
+    /// Sets the content size and offset for `drawnRows`, the rows a frame
+    /// draws, or for the terminal's current rows when it is nil. The view must
+    /// match what is on screen, and output parsed after a frame was prepared
+    /// moves the terminal past the rows that frame draws.
+    func updateScroller (drawnRows: DrawnRows? = nil)
     {
         // May be queued from a callback fired during Terminal.init, before
         // the constructing thread finished assigning `terminal`.
         guard terminal != nil else { return }
         withTerminal { _ in
-            updateScrollerLocked()
+            updateScrollerLocked(drawnRows: drawnRows)
         }
     }
 
-    func updateScrollerLocked ()
+    func updateScrollerLocked (drawnRows: DrawnRows?)
     {
         terminal.terminalLock.preconditionLocked()
         let displayBuffer = terminal.displayBuffer
+        let rows = drawnRows ?? DrawnRows(topRow: displayBuffer.yDisp,
+                                          lineCount: displayBuffer.lines.count,
+                                          linesTrimmed: displayBuffer.totalLinesTrimmed)
+        placedRows = rows
+        let topRow = rows.topRow
+        let lineCount = rows.lineCount
         // UIKit can change `contentOffset` synchronously when `contentSize`
         // changes. Suppress the observer so it does not take the terminal lock
         // again.
         updatingContentOffsetFromTerminal = true
         contentSize = CGSize (width: CGFloat (displayBuffer.cols) * cellDimension.width,
-                              height: CGFloat (displayBuffer.lines.count) * cellDimension.height)
+                              height: CGFloat (lineCount) * cellDimension.height)
         updatingContentOffsetFromTerminal = false
         // Let the gesture own contentOffset while the user is moving the view
         // (userIsMovingView), and while frozen history coasts under momentum —
@@ -2280,9 +2308,12 @@ open class TerminalView: UIScrollView, UITextInputTraits, UIKeyInput, UIScrollVi
         // an active drag from post-lift deceleration. contentSize is still
         // updated above so the newly appended rows remain reachable.
         if userIsMovingView || (userScrolling && isDecelerating) {
+            // Except to move it by whole rows, so that the text the user sees
+            // stays still as its buffer row changes.
+            holdTextStill(topRow: topRow, lineCount: lineCount)
             return
         }
-        let rowOffset = CGFloat (displayBuffer.yDisp) * cellDimension.height
+        let rowOffset = CGFloat (topRow) * cellDimension.height
         let desiredY = userScrolling ? rowOffset + manualScrollOffsetWithinRow : rowOffset
         // Clamp to the scroll view's real maximum so following the bottom rests
         // flush against the last line instead of over-scrolling past it.
@@ -2296,23 +2327,59 @@ open class TerminalView: UIScrollView, UITextInputTraits, UIKeyInput, UIScrollVi
     private var updatingContentOffsetFromTerminal = false
     private var manualScrollOffsetWithinRow: CGFloat = 0
 
+    /// How many lines have been trimmed from the scrollback since the view's
+    /// offset was last set. Subtract it from a view row to get the buffer row
+    /// (see `placedRows`).
+    private func linesTrimmedSinceOffsetLocked() -> Int {
+        terminal.terminalLock.preconditionLocked()
+        return max(0, terminal.displayBuffer.totalLinesTrimmed - placedRows.linesTrimmed)
+    }
+
+    /// Has the next frame set the view's offset and content size, from the
+    /// rows it draws. For changes made outside a frame, while the screen still
+    /// shows the frame from before them.
+    func placeScrollerWithNextFrame() {
+        markScrolledDirty()
+        requestImmediateFrame()
+    }
+
     /// Whether the user is moving the view: a finger is on it, or a trackpad
     /// or a mouse wheel is scrolling it. UIKit's `isTracking` is true only for
     /// a touch, so a trackpad or mouse wheel scroll would otherwise be taken
     /// for an offset change from layout, and the next output would pull the
     /// view back to the bottom.
     ///
-    /// While the view follows the bottom, a trackpad or mouse wheel scroll
-    /// counts only once it moves away from the bottom. One toward it, as to
-    /// make sure the view is there, leaves the view pinned: otherwise output
-    /// would grow the content under a view that no longer moves.
+    /// While the view follows the bottom, a finger counts only once it drags,
+    /// and a trackpad or mouse wheel scroll only once it moves away from the
+    /// bottom. A finger resting on the view, or a scroll toward the bottom to
+    /// check it is there, keeps the view pinned: otherwise output would grow
+    /// the content under a view that no longer moves.
     private var userIsMovingView: Bool {
         if isTracking {
-            return true
+            return userScrolling || isDragging
         }
         let state = panGestureRecognizer.state
         guard state == .began || state == .changed else { return false }
         return userScrolling || panGestureRecognizer.velocity(in: self).y > 0
+    }
+
+    /// Keeps the text still under a scrolled-back view that the user holds or
+    /// has flicked. Trimming, resizing or clearing the scrollback changes the
+    /// buffer row of the text shown, and so the frame's top row; the offset
+    /// moves by as many whole rows. A bounce past either end is kept.
+    private func holdTextStill (topRow: Int, lineCount: Int)
+    {
+        guard userScrolling, cellDimension.height > 0 else { return }
+        let maxOffsetY = maxContentOffsetY()
+        let offsetY = min(max(contentOffset.y, 0), maxOffsetY)
+        let maxRow = max(0, lineCount - terminal.displayBuffer.rows)
+        let shownRow = min(maxRow,
+                           Int(floor((offsetY + contentOffsetTolerance) / cellDimension.height)))
+        guard topRow != shownRow else { return }
+        let moved = CGFloat(shownRow - topRow) * cellDimension.height
+        let overscroll = contentOffset.y - offsetY
+        let heldY = min(max(offsetY - moved, 0), maxOffsetY) + overscroll
+        setContentOffsetFromTerminal(CGPoint (x: contentOffset.x, y: heldY))
     }
 
     private var contentOffsetTolerance: CGFloat {
@@ -2414,9 +2481,12 @@ open class TerminalView: UIScrollView, UITextInputTraits, UIKeyInput, UIScrollVi
         withTerminal { terminal in
             let displayBuffer = terminal.displayBuffer
             let maxRow = maxDisplayRow(in: displayBuffer)
-            let row = max(0, min(maxRow, Int(floor((offsetY + contentOffsetTolerance) /
+            let offsetRow = max(0, min(maxRow, Int(floor((offsetY + contentOffsetTolerance) /
                 cellDimension.height))))
-            manualScrollOffsetWithinRow = offsetY - CGFloat(row) * cellDimension.height
+            manualScrollOffsetWithinRow = offsetY - CGFloat(offsetRow) * cellDimension.height
+            // The offset gives a view row, and the terminal needs the buffer
+            // row (see `placedRows`).
+            let row = max(0, offsetRow - linesTrimmedSinceOffsetLocked())
             if displayBuffer.yDisp != row {
                 terminal.setViewYDisp(row)
                 terminal.refresh(startRow: 0, endRow: terminal.rows - 1)
@@ -3898,8 +3968,16 @@ open class TerminalView: UIScrollView, UITextInputTraits, UIKeyInput, UIScrollVi
     func applyTerminalEvent (_ event: TerminalEvent) {
         switch event {
         case .bufferActivated:
-            resetManualScrollTracking()
-            updateScroller()
+            // The screen shows the old buffer until the next frame draws the
+            // new one, so that frame sets the offset, at the new buffer's
+            // bottom.
+            withTerminal { terminal in
+                setManualScrollingLocked(false, terminal: terminal)
+                terminal.setViewYDisp(maxDisplayRow(in: terminal.displayBuffer))
+            }
+            // Its line number is for the old buffer's text.
+            lastLongSelect = nil
+            placeScrollerWithNextFrame()
             refreshProgramScrollGesture()
         case .mouseModeChanged:
             // iOS has no tracking-area equivalent to update.
@@ -4035,7 +4113,7 @@ open class TerminalView: UIScrollView, UITextInputTraits, UIKeyInput, UIScrollVi
         onMain { [weak self] in
             guard let self else { return }
             self.terminalDelegate?.sizeChanged(source: self, newCols: cols, newRows: rows)
-            self.updateScroller()
+            self.placeScrollerWithNextFrame()
         }
     }
   
@@ -4141,6 +4219,27 @@ open class TerminalView: UIScrollView, UITextInputTraits, UIKeyInput, UIScrollVi
     nonisolated let kittyClipboardBridge = AppleKittyClipboardBridge()
     private var pointerScrollAccumulator = WheelDistanceAccumulator<ProgramScrollRoute>()
     private var pointerScrollDelegate: PointerScrollGestureDelegate?
+
+    /// The rows the view's offset and content size were last set for.
+    ///
+    /// The view lays out a row per line of the buffer, so a point is on view
+    /// row `Int(y / cellHeight)`. When the offset was set, that was also the
+    /// buffer row. Each line trimmed since moves every line up a buffer row,
+    /// so for a view row:
+    /// - its buffer row is the view row minus the lines trimmed since;
+    /// - its line number, counted from the first line written, is the view
+    ///   row plus `linesTrimmed`. That number names the same text however
+    ///   many more lines are trimmed.
+    private(set) var placedRows = DrawnRows(topRow: 0, lineCount: 0, linesTrimmed: 0) {
+        didSet {
+            // Clearing the scrollback starts the trimmed count again from 0, so
+            // a line number taken before now names other text. A clear before
+            // any line was trimmed can't be seen here.
+            if placedRows.linesTrimmed < oldValue.linesTrimmed {
+                lastLongSelect = nil
+            }
+        }
+    }
 }
 
 @MainActor
@@ -4328,7 +4427,8 @@ extension TerminalView: UIAccessibilityReadingContent {
     }
 
     public func accessibilityLineNumber(for point: CGPoint) -> Int {
-        return Int(floor(max(point.y,0) / cellDimension.height))
+        let row = Int(floor(max(point.y,0) / cellDimension.height))
+        return max(0, row - withTerminal { _ in linesTrimmedSinceOffsetLocked() })
     }
     
     func startingLine(forLineNumber lineNumber: Int) -> Int {
@@ -4404,10 +4504,12 @@ extension TerminalView: UIAccessibilityReadingContent {
             let endingLine = endingLineLocked(forLineNumber: lineNumber)
             return (startingLine: startingLine,
                     endingLine: endingLine,
-                    columnCount: terminal.buffer.lines[lineNumber].count)
+                    columnCount: terminal.buffer.lines[lineNumber].count,
+                    trimmedSince: linesTrimmedSinceOffsetLocked())
         }
         let verticalWidth = CGFloat(metrics.endingLine - metrics.startingLine + 1)
-        let lineOffset =  cellDimension.height * CGFloat (metrics.startingLine - topVisibleLine + 1)
+        let shownLine = metrics.startingLine + metrics.trimmedSince
+        let lineOffset =  cellDimension.height * CGFloat (shownLine - topVisibleLine + 1)
         let lineOrigin = CGPoint(x: 0, y: lineOffset)
         let rect = CGRect(
             x: lineOrigin.x,
@@ -4420,8 +4522,9 @@ extension TerminalView: UIAccessibilityReadingContent {
     public func accessibilityPageContent() -> String? {
         let pageHeight = max(bounds.height, cellDimension.height)
         let lines = Int(floor(pageHeight/cellDimension.height))
-        let startLine = Int(floor(contentOffset.y / cellDimension.height))
+        let shownLine = Int(floor(contentOffset.y / cellDimension.height))
         return withTerminal { terminal in
+            let startLine = max(0, shownLine - linesTrimmedSinceOffsetLocked())
             let start = Position(col: 0, row: startLine)
             let end = Position(col: terminal.buffer.lines[startLine].count,
                                row: startLine + lines)
@@ -4443,8 +4546,9 @@ extension TerminalView: UIAccessibilityReadingContent {
     public func accessibilityAttributedPageContent() -> NSAttributedString? {
         let pageHeight = max(bounds.height, cellDimension.height)
         let lines = Int(floor(pageHeight/cellDimension.height))
-        let startLine = Int(floor(contentOffset.y / cellDimension.height))
+        let shownLine = Int(floor(contentOffset.y / cellDimension.height))
         return withTerminal { terminal in
+            let startLine = max(0, shownLine - linesTrimmedSinceOffsetLocked())
             let start = Position(col: 0, row: startLine)
             let end = Position(col: terminal.buffer.lines[startLine].count,
                                row: startLine + lines)

@@ -738,6 +738,10 @@ final class TerminalRenderOwner: Sendable {
             result.mainEffects.searchRetryDelay = session.snapshot.takeSearchRetryDelay().map {
                 TimeInterval($0) / 1_000_000_000 + 0.02
             }
+            result.mainEffects.drawnRows = DrawnRows(
+                topRow: session.snapshot.yDisp,
+                lineCount: session.snapshot.linesCount,
+                linesTrimmed: session.snapshot.totalLinesTrimmed)
 #if os(macOS)
             result.scroller = scrollerState
             result.mainEffects.selection = selectionState
