@@ -1100,7 +1100,7 @@ open class TerminalView: UIScrollView, UITextInputTraits, UIKeyInput, UIScrollVi
     /// and the running application has not opted in to capturing shift via XTSHIFTESCAPE.
     /// In that case the gesture should fall through to local selection handling instead
     /// of being forwarded to the application as a mouse event.
-    private func shiftBypassesMouseReportingLocked(for gestureRecognizer: UIGestureRecognizer) -> Bool {
+    func shiftBypassesMouseReportingLocked(for gestureRecognizer: UIGestureRecognizer) -> Bool {
         terminal.terminalLock.preconditionLocked()
         return gestureRecognizer.modifierFlags.contains(.shift) && !terminal.mouseShiftCapture
     }
@@ -1590,7 +1590,12 @@ open class TerminalView: UIScrollView, UITextInputTraits, UIKeyInput, UIScrollVi
             stopSelectionTimer()
             if withTerminal({ _ in selection.active }) {
                 endUserSelectionGesture()
-                showContextMenu (forRegion: makeContextMenuRegionForSelection(), pos: calculateTapHit(gesture: gestureRecognizer).grid)
+                // A pointer brings up the menu with a secondary click, so a
+                // pointer's handle drag ends without it.
+                let touchType = (gestureRecognizer as? TerminalPanGestureRecognizer)?.touchType
+                if touchType != .indirectPointer {
+                    showContextMenu (forRegion: makeContextMenuRegionForSelection(), pos: calculateTapHit(gesture: gestureRecognizer).grid)
+                }
             }
             break
         case .cancelled:
@@ -1627,7 +1632,7 @@ open class TerminalView: UIScrollView, UITextInputTraits, UIKeyInput, UIScrollVi
         guard panSelectionGesture == nil else {
             return
         }
-        let gesture = UIPanGestureRecognizer (target: self, action: #selector(panSelectionHandler))
+        let gesture = TerminalPanGestureRecognizer (target: self, action: #selector(panSelectionHandler))
         addGestureRecognizer(gesture)
         self.panSelectionGesture = gesture
     }
@@ -1661,6 +1666,20 @@ open class TerminalView: UIScrollView, UITextInputTraits, UIKeyInput, UIScrollVi
         doubleTap.require(toFail: tripleTap)
 
         editMenu = TerminalEditMenu (terminalView: self)
+
+        let secondaryClick = UITapGestureRecognizer (target: self, action: #selector(secondaryClick(_:)))
+        secondaryClick.buttonMaskRequired = .secondary
+        secondaryClick.allowedTouchTypes = [NSNumber (value: UITouch.TouchType.indirectPointer.rawValue)]
+        addGestureRecognizer(secondaryClick)
+
+        pointerSelection = TerminalPointerSelection (terminalView: self)
+    }
+
+    /// Shows the edit menu at a secondary click, which UIKit draws as a context
+    /// menu.
+    @objc func secondaryClick (_ gestureRecognizer: UITapGestureRecognizer)
+    {
+        showStandardContextMenu(at: gestureRecognizer.location(in: self))
     }
 
     func setupLinkReportingInteractions ()
@@ -4259,6 +4278,9 @@ open class TerminalView: UIScrollView, UITextInputTraits, UIKeyInput, UIScrollVi
 
     /// The edit menu, once `setupGestures` has made it.
     var editMenu: TerminalEditMenu?
+
+    /// Selects by dragging with a pointer, once `setupGestures` has made it.
+    private var pointerSelection: TerminalPointerSelection?
 }
 
 @MainActor
