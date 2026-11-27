@@ -69,6 +69,10 @@ class DoubleButton: UIControl {
         secondaryView.textAlignment = .center
         
         super.init (frame: frame)
+        registerForTraitChanges(UITraitCollection.systemTraitsAffectingColorAppearance) {
+            (self: Self, _: UITraitCollection) in
+            self.setColors ()
+        }
         
         let pan = UIPanGestureRecognizer (target: self, action: #selector(pan))
         pan.minimumNumberOfTouches = 1
@@ -107,12 +111,6 @@ class DoubleButton: UIControl {
         layer.backgroundColor = backgroundColor.cgColor
         layer.shadowColor = buttonShadowColor.cgColor
         secondaryView.textColor = UIColor.systemGray
-    }
-    
-    override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
-            super.traitCollectionDidChange(previousTraitCollection)
-
-        setColors ()
     }
     
     func resetLocation ()

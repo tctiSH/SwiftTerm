@@ -264,6 +264,11 @@ open class TerminalRenderView: UIView, CaretHost {
         driver.onTick = { [weak self] in self?.frameTick() }
         driver.setWindowAttachedOnMain(window != nil)
         updateLayerBackground()
+        // Dynamic colors (.label, .systemBackground) resolve per appearance.
+        registerForTraitChanges(UITraitCollection.systemTraitsAffectingColorAppearance) {
+            (self: Self, _: UITraitCollection) in
+            self.colorsChanged()
+        }
     }
 
     public required init? (coder: NSCoder) {
@@ -281,12 +286,6 @@ open class TerminalRenderView: UIView, CaretHost {
         if window != nil {
             updateMetrics()
         }
-    }
-
-    open override func traitCollectionDidChange (_ previousTraitCollection: UITraitCollection?) {
-        super.traitCollectionDidChange(previousTraitCollection)
-        // Dynamic colors (.label, .systemBackground) resolve per appearance.
-        colorsChanged()
     }
 
     open override func layoutSubviews () {

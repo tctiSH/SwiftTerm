@@ -2348,7 +2348,11 @@ extension TerminalView {
     @discardableResult
     func remeasureCellDimensionIfBackingScaleChanged () -> Bool
     {
-        guard window != nil, cellDimension != nil, backingScaleFactor() != cellDimensionBackingScale else {
+#if os(macOS)
+        // Nil until the view is set up.
+        guard cellDimension != nil else { return false }
+#endif
+        guard window != nil, backingScaleFactor() != cellDimensionBackingScale else {
             return false
         }
         cellDimension = computeFontDimensions()

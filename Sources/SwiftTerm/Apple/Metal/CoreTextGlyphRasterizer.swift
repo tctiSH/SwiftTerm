@@ -79,9 +79,6 @@ final class CoreTextGlyphRasterizer {
 
 #if os(macOS)
         let useDarkOnLightSmoothing = fontSmoothing && darkOnLight && !Self.canContainColorGlyphs(font)
-#else
-        let useDarkOnLightSmoothing = false
-#endif
 
         if useDarkOnLightSmoothing {
             // Draw black onto an opaque white DeviceGray canvas so CoreGraphics
@@ -138,6 +135,7 @@ final class CoreTextGlyphRasterizer {
                                       pixels: pixels,
                                       isColor: false))
         }
+#endif
 
         let bytesPerPixel = 4
         var pixels = Array(repeating: UInt8(0), count: width * height * bytesPerPixel)
