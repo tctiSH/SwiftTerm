@@ -2292,8 +2292,16 @@ open class TerminalView: UIScrollView, UITextInputTraits, UIKeyInput, UIScrollVi
         // changes. Suppress the observer so it does not take the terminal lock
         // again.
         updatingContentOffsetFromTerminal = true
+        let offsetBeforeResize = contentOffset
         contentSize = CGSize (width: CGFloat (displayBuffer.cols) * cellDimension.width,
                               height: CGFloat (lineCount) * cellDimension.height)
+        // Setting contentSize snaps a view pulled past the top back to it,
+        // which would cut a bounce there short on every frame that adds lines.
+        // So the offset is put back, and only when it moved, so that the
+        // offset's observers don't run on every frame of a bounce.
+        if offsetBeforeResize.y < -adjustedContentInset.top, contentOffset != offsetBeforeResize {
+            contentOffset = offsetBeforeResize
+        }
         updatingContentOffsetFromTerminal = false
         // Let the gesture own contentOffset while the user is moving the view
         // (userIsMovingView), and while frozen history coasts under momentum —
