@@ -26,8 +26,15 @@ class TerminalTapGestureRecognizer: UITapGestureRecognizer {
     /// The type of the touch of the current tap, or nil before the first touch.
     var touchType: UITouch.TouchType?
 
+    /// When the current tap's touch began, in the time base of
+    /// `UIEvent.timestamp`. A tap that begins while the edit menu shows only
+    /// dismisses it, and the menu is gone by the time the tap is recognized,
+    /// so this tells such a tap apart.
+    var touchBegan: TimeInterval = 0
+
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
         touchType = touches.first?.type
+        touchBegan = event.timestamp
         super.touchesBegan(touches, with: event)
     }
 }

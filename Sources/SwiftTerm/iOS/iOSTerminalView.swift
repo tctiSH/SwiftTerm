@@ -603,6 +603,7 @@ open class TerminalView: UIScrollView, UITextInputTraits, UIKeyInput, UIScrollVi
 
     open override func didMoveToWindow() {
         super.didMoveToWindow()
+        editMenu?.windowChanged()
         guard uiShutdownState == .active else { return }
         frameDriver.setWindowAttachedOnMain(window != nil)
         refreshCachedViewState()
@@ -895,7 +896,6 @@ open class TerminalView: UIScrollView, UITextInputTraits, UIKeyInput, UIScrollVi
     ///  - pos: the location where this was triggered in the buffer, it used at a later point
     ///  to auto-select a word
     func showContextMenu (forRegion: CGRect, pos: Position) {
-        let items: [UIMenuItem] = []
         // A gesture without a location reports one that isn't a number.
         guard forRegion.minY.isFinite else { return }
 
@@ -904,17 +904,7 @@ open class TerminalView: UIScrollView, UITextInputTraits, UIKeyInput, UIScrollVi
         let shownRow = max (0, Int (floor (forRegion.minY / max (cellDimension.height, 1))))
         lastLongSelect = Position (col: pos.col, row: shownRow + placedRows.linesTrimmed)
         lastLongSelectRegion = forRegion
-
-        //GAR: Declutter context menu
-        //items.append (UIMenuItem(title: "Reset", action: #selector(resetCmd)))
-        
-        // Configure the shared menu controller
-        let menuController = UIMenuController.shared
-        menuController.menuItems = items
-        
-        // Set the location of the menu in the view.
-        //let menuLocation = CGRect (origin: at, size: CGSize (width: cellDimension.width, height: cellDimension.height))
-        menuController.showMenu(from: self, rect: forRegion)
+        editMenu?.present(region: forRegion)
     }
     
     /// The cell the menu was last brought up for, where Select selects a word.
@@ -1218,8 +1208,9 @@ open class TerminalView: UIScrollView, UITextInputTraits, UIKeyInput, UIScrollVi
                 return (hadSelection, snapshot, Position(col: buffer.x, row: buffer.y + buffer.yBase))
             }
             if state.hadSelection { disableSelectionPanGesture() }
-            if UIMenuController.shared.isMenuVisible {
-                UIMenuController.shared.hideMenu()
+            let touchBegan = (gestureRecognizer as? TerminalTapGestureRecognizer)?.touchBegan
+            if editMenu?.wasVisible(at: touchBegan ?? .infinity) == true {
+                dismissEditMenu()
             } else {
                 let location = gestureRecognizer.location(in: gestureRecognizer.view)
                 let tapLoc = calculateTapHit(gesture: gestureRecognizer).grid
@@ -1668,6 +1659,8 @@ open class TerminalView: UIScrollView, UITextInputTraits, UIKeyInput, UIScrollVi
 
         singleTap.require(toFail: doubleTap)
         doubleTap.require(toFail: tripleTap)
+
+        editMenu = TerminalEditMenu (terminalView: self)
     }
 
     func setupLinkReportingInteractions ()
@@ -2179,6 +2172,12 @@ open class TerminalView: UIScrollView, UITextInputTraits, UIKeyInput, UIScrollVi
         showContextMenu(forRegion: region, pos: hit.grid)
     }
 
+    /// Hides the edit menu, if it shows; see ``showStandardContextMenu(at:)``.
+    public func dismissEditMenu ()
+    {
+        editMenu?.dismiss()
+    }
+
     var lineAscent: CGFloat = 0
     var lineDescent: CGFloat = 0
     var lineLeading: CGFloat = 0
@@ -2276,6 +2275,7 @@ open class TerminalView: UIScrollView, UITextInputTraits, UIKeyInput, UIScrollVi
         withTerminal { _ in
             updateScrollerLocked(drawnRows: drawnRows)
         }
+        editMenu?.updatePosition()
     }
 
     func updateScrollerLocked (drawnRows: DrawnRows?)
@@ -2585,6 +2585,12 @@ open class TerminalView: UIScrollView, UITextInputTraits, UIKeyInput, UIScrollVi
     open override var contentOffset: CGPoint {
         didSet {
             syncYDispFromContentOffset()
+            // Moves the edit menu with its text as the user scrolls. When the
+            // terminal sets the offset, `updateScroller` moves the menu once it
+            // has finished.
+            if !updatingContentOffsetFromTerminal {
+                editMenu?.updatePosition()
+            }
             // Core Graphics also draws from a copied viewport snapshot.
             // A scroll must refresh that snapshot before the next draw.
             if oldValue != contentOffset {
@@ -3983,8 +3989,10 @@ open class TerminalView: UIScrollView, UITextInputTraits, UIKeyInput, UIScrollVi
                 setManualScrollingLocked(false, terminal: terminal)
                 terminal.setViewYDisp(maxDisplayRow(in: terminal.displayBuffer))
             }
-            // Its line number is for the old buffer's text.
+            // Its line number is for the old buffer's text, and so is what the
+            // menu points at.
             lastLongSelect = nil
+            editMenu?.dismiss()
             placeScrollerWithNextFrame()
             refreshProgramScrollGesture()
         case .mouseModeChanged:
@@ -4065,7 +4073,7 @@ open class TerminalView: UIScrollView, UITextInputTraits, UIKeyInput, UIScrollVi
             self.invalidateTerminalContents()
 
             if !self.withTerminal({ _ in self.selection.active }) {
-                UIMenuController.shared.hideMenu()
+                self.dismissEditMenu()
                 self.withTerminal { _ in self.selection.selectNone() }
                 self.disableSelectionPanGesture()
             }
@@ -4248,6 +4256,9 @@ open class TerminalView: UIScrollView, UITextInputTraits, UIKeyInput, UIScrollVi
             }
         }
     }
+
+    /// The edit menu, once `setupGestures` has made it.
+    var editMenu: TerminalEditMenu?
 }
 
 @MainActor
