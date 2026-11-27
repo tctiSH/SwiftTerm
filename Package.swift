@@ -238,7 +238,7 @@ if wasmSmokeBuild || webWasmBuild || webWasmTests {
 let package = Package(
     name: "SwiftTerm",
     platforms: [
-        .iOS(.v14),
+        .iOS(.v18),
         // The snapshot Embedded Swift standard library needs macOS 14. Do not
         // raise the package minimum for that: Embedded macOS builds pass an
         // explicit `--triple arm64-apple-macosx14.0` (or later) instead.
